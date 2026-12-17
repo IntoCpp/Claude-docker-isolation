@@ -1,0 +1,25 @@
+{
+  // VS Code Dev Containers and GitHub Codespaces entry point.
+  // It reuses docker-compose.yml, so the same limits, firewall and volumes apply.
+  "name": "Claude sandbox",
+  "dockerComposeFile": ["../docker-compose.yml"],
+  "service": "dev",
+  "runServices": ["netguard", "dev"],
+  "workspaceFolder": "/workspace",
+  "remoteUser": "dev",
+  "overrideCommand": false,
+  "shutdownAction": "stopCompose",
+  "customizations": {
+    "vscode": {
+      "extensions": ["anthropic.claude-code"]
+    }
+  },
+  // GitHub Codespaces: these are offered as Codespaces secrets.
+  "secrets": {
+    "CLAUDE_CODE_OAUTH_TOKEN": {
+      "description": "Long-lived Claude token from 'claude setup-token' (Claude Pro/Max subscription)."
+    },
+    "GIT_USER_NAME": { "description": "Name used for git commits." },
+    "GIT_USER_EMAIL": { "description": "E-mail used for git commits." }
+  }
+}

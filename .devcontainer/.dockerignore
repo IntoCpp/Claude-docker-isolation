@@ -1,0 +1,8 @@
+# Build context is .devcontainer/. Only send what the Dockerfile copies.
+*
+!Dockerfile
+!entrypoint.sh
+!netguard.sh
+!sandbox-helpers.sh
+!claude/
+!claude/**

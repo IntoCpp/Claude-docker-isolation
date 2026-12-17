@@ -1,0 +1,6 @@
+# Secrets and local-only files: never commit
+.env
+.env.*
+!.env.example
+Docker-server.info
+next-task.md
