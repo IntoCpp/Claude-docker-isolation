@@ -1,0 +1,76 @@
+# Claude Code sandbox: one copy of this folder = one project = one sandbox.
+# The compose project name defaults to this folder's name, so containers and
+# volumes of different projects never collide.
+#
+# Only ./workspace (the project) is shared with the container. This folder
+# (compose file, .env, .devcontainer/, scripts/) stays out of Claude's reach:
+# Compose reads override files and .env from here, so it must not be
+# writable from inside the sandbox.
+#
+#   docker compose up -d --build        build and start
+#   docker compose exec dev claude      start Claude (permission prompts off)
+#   docker compose down                 stop (keeps Claude's history volume)
+#   docker compose down -v              stop and delete Claude's history volume
+
+services:
+  # Owns the network namespace and its firewall. Only this service has
+  # NET_ADMIN; "dev" joins its network without it and cannot lift the rules.
+  # It uses the image that the "dev" service builds.
+  netguard:
+    image: claude-sandbox:local
+    pull_policy: never
+    user: root
+    entrypoint: ["/usr/local/bin/netguard.sh"]
+    command: []
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 16
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/netguard.ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  dev:
+    image: claude-sandbox:local
+    build:
+      context: ./.devcontainer
+      dockerfile: Dockerfile
+    depends_on:
+      netguard:
+        condition: service_healthy
+    network_mode: "service:netguard"
+    user: dev
+    working_dir: /workspace
+    init: true
+    stdin_open: true
+    tty: true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CLAUDE_CONFIG_DIR: /home/dev/.claude
+    # Privileges: drop everything, add back only what sudo + apt-get need.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    # Resource caps: a runaway process cannot freeze the host.
+    mem_limit: 4g
+    memswap_limit: 4g
+    cpus: 2
+    pids_limit: 512
+    volumes:
+      # The project (and only the project) is shared with the host.
+      # Never mount "." or any parent folder here: Claude could then write
+      # docker-compose.override.yml or .env and loosen its own limits.
+      - ./workspace:/workspace
+      # Claude's login, history and memory survive container rebuilds.
+      - claude-data:/home/dev/.claude
+    restart: unless-stopped
+    # Never add: privileged: true, /var/run/docker.sock mounts,
+    # security_opt seccomp=unconfined / apparmor=unconfined.
+
+volumes:
+  claude-data:
