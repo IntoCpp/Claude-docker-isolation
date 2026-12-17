@@ -2,6 +2,11 @@
 # The compose project name defaults to this folder's name, so containers and
 # volumes of different projects never collide.
 #
+# Only ./workspace (the project) is shared with the container. This folder
+# (compose file, .env, .devcontainer/, scripts/) stays out of Claude's reach:
+# Compose reads override files and .env from here, so it must not be
+# writable from inside the sandbox.
+#
 #   docker compose up -d --build        build and start
 #   docker compose exec dev claude      start Claude (permission prompts off)
 #   docker compose down                 stop (keeps Claude's history volume)
@@ -57,12 +62,10 @@ services:
     cpus: 2
     pids_limit: 512
     volumes:
-      # The project folder, shared with the host.
-      - .:/workspace
-      # The sandbox definition is read-only inside the container, so Claude
-      # cannot loosen its own limits for the next start.
-      - ./.devcontainer:/workspace/.devcontainer:ro
-      - ./docker-compose.yml:/workspace/docker-compose.yml:ro
+      # The project (and only the project) is shared with the host.
+      # Never mount "." or any parent folder here: Claude could then write
+      # docker-compose.override.yml or .env and loosen its own limits.
+      - ./workspace:/workspace
       # Claude's login, history and memory survive container rebuilds.
       - claude-data:/home/dev/.claude
     restart: unless-stopped

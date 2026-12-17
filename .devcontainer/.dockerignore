@@ -4,5 +4,6 @@
 !entrypoint.sh
 !netguard.sh
 !sandbox-helpers.sh
+!setup-template.sh
 !claude/
 !claude/**

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Verify a running Claude sandbox. Run on the Docker host, from the project
+# Verify a running Claude sandbox. Run on the Docker host, from the sandbox
 # folder, after `docker compose up -d`:
 #
 #   bash scripts/verify-sandbox.sh
+#
+# This script is outside the shared workspace/ folder, so the sandbox cannot
+# modify it. It only writes inside workspace/, with random file names, and
+# never follows symlinks there.
 #
 # Optional environment variables:
 #   VERIFY_LAN_IP=192.168.1.10   an address on your LAN / the Docker host's IP
@@ -36,26 +40,46 @@ case "$caps" in *NET_ADMIN*|*SYS_ADMIN*|*NET_RAW*) ko "dev has dangerous caps: $
 case "$(insp '{{.HostConfig.SecurityOpt}}')" in *unconfined*) ko "seccomp/apparmor unconfined";; *) ok "default seccomp/AppArmor profiles";; esac
 if docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "$DEV" "$NG" | grep -q 'docker.sock'; then
   ko "Docker socket is mounted"; else ok "no Docker socket mounted"; fi
+# The only host folder dev may see is ./workspace: if the sandbox folder itself
+# were shared, Claude could write docker-compose.override.yml or .env.
+binds=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}={{.Destination}} {{end}}{{end}}' "$DEV")
+if [ "$binds" = "$(pwd -P)/workspace=/workspace " ]; then ok "only ./workspace is shared with dev"
+else ko "unexpected host folders shared with dev: $binds"; fi
+if docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}} {{end}}{{end}}' "$NG" | grep -q .; then
+  ko "netguard has host folders mounted"; else ok "netguard has no host folders mounted"; fi
+for f in compose.yaml compose.yml docker-compose.yaml docker-compose.override.yml docker-compose.override.yaml compose.override.yml compose.override.yaml; do
+  [ -e "$f" ] && ko "unexpected Compose file in the sandbox folder: $f (Compose loads it automatically)"
+done
 case "$(docker inspect -f '{{.HostConfig.CapAdd}}' "$NG")" in
   "[NET_ADMIN]"|"[CAP_NET_ADMIN]") ok "netguard adds back only NET_ADMIN";;
   *) ko "netguard caps=$(docker inspect -f '{{.HostConfig.CapAdd}}' "$NG")";;
 esac
 
+# Test files in the shared folder: random names, created on the host with
+# noclobber, and never written through a symlink.
+tag="verify-$(date +%s)-$$-$RANDOM"
+WSH=./workspace
+safe_write() {  # safe_write <file> <text> [append]: refuse symlinks and, for new files, existing names
+  [ -L "$1" ] && { echo "refusing symlink $1" >&2; return 1; }
+  if [ -n "${3:-}" ]; then [ -f "$1" ] && echo "$2" >> "$1"
+  else ( set -o noclobber; echo "$2" > "$1" ); fi
+}
+
 echo "== Root mapping (rootless Docker)"
-dx 'sudo touch /workspace/.verify-root' >/dev/null 2>&1
-owner=$(stat -c %U .verify-root 2>/dev/null)
+dx "sudo touch /workspace/.$tag-root" >/dev/null 2>&1
+owner=$( [ -L "$WSH/.$tag-root" ] || stat -c %U "$WSH/.$tag-root" 2>/dev/null)
 if [ "$owner" = "$(id -un)" ] && [ "$owner" != "root" ]; then
   ok "a file created by root in the container belongs to '$owner' on the host"
 else ko "a file created by root in the container belongs to '$owner' on the host (rootful Docker?)"; fi
-dx 'sudo rm -f /workspace/.verify-root' >/dev/null 2>&1
+dx "sudo rm -f /workspace/.$tag-root" >/dev/null 2>&1
 
 echo "== Shared folder, both directions"
-echo host > .verify-from-host
-dx 'cat /workspace/.verify-from-host >/dev/null && echo dev >> /workspace/.verify-from-host && echo dev > /workspace/.verify-from-dev' 2>/dev/null \
+safe_write "$WSH/.$tag-host" host
+dx "cat /workspace/.$tag-host >/dev/null && echo dev >> /workspace/.$tag-host && echo dev > /workspace/.$tag-dev" 2>/dev/null \
   && ok "container reads and writes host files" || ko "container cannot write host files"
-if [ "$(cat .verify-from-dev 2>/dev/null)" = "dev" ] && echo host >> .verify-from-dev 2>/dev/null; then
+if [ ! -L "$WSH/.$tag-dev" ] && [ "$(cat "$WSH/.$tag-dev" 2>/dev/null)" = "dev" ] && safe_write "$WSH/.$tag-dev" host append 2>/dev/null; then
   ok "host reads and writes container files"; else ko "host cannot write files created in the container"; fi
-dx 'rm -f /workspace/.verify-from-host /workspace/.verify-from-dev' 2>/dev/null; rm -f .verify-from-host .verify-from-dev 2>/dev/null
+rm -f "$WSH/.$tag-host" "$WSH/.$tag-dev" 2>/dev/null; dx "rm -f /workspace/.$tag-host /workspace/.$tag-dev" 2>/dev/null
 
 echo "== sudo / apt-get"
 dx 'source /usr/local/lib/sandbox/helpers.sh && apt_install tree >/dev/null 2>&1 && tree --version' >/dev/null 2>&1 \
@@ -74,11 +98,13 @@ dx 'sudo iptables -A OUTPUT -j ACCEPT' >/dev/null 2>&1 && ko "firewall can be ch
 echo "== PID limit (fork bomb)"
 started=$(dx 'n=0; for i in $(seq 1 700); do
     timeout 1 true 2>/dev/null || break   # fails fast once no PID is left
-    sleep 30 & n=$i
+    sleep 10 & n=$i
   done 2>/dev/null; echo $n; pkill -x sleep 2>/dev/null' 2>/dev/null | head -1)
 if [ -n "$started" ] && [ "$started" -lt 700 ]; then ok "process creation stops at the limit (~$started extra processes)"
 else ko "700 processes started; PID limit not enforced"; fi
-dx 'pkill -u dev -x sleep' >/dev/null 2>&1
+# Wait until the test processes are gone and new processes can start again.
+for i in $(seq 1 20); do dx 'pkill -u dev -x sleep; true' >/dev/null 2>&1 && break; sleep 2; done
+sleep 1
 
 echo "== Claude Code"
 v=$(dx 'claude --version' 2>/dev/null) && ok "claude installed: $v" || ko "claude not found"

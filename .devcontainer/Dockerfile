@@ -49,6 +49,7 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
 # Sandbox scripts last, so editing them does not re-download Claude Code.
 USER root
 COPY claude/ /etc/claude-sandbox/
+COPY setup-template.sh /etc/claude-sandbox/setup.sh
 COPY sandbox-helpers.sh /usr/local/lib/sandbox/helpers.sh
 COPY entrypoint.sh netguard.sh /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/netguard.sh \

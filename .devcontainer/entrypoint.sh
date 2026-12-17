@@ -27,8 +27,6 @@ done
 #    extraction on the host resets the ACL mask).
 if [ "$(stat -c %u "$WS")" != "$(id -u)" ] && [ ! -w "$WS" ]; then
   log "shared folder owned by uid $(stat -c %u "$WS") and not writable by dev; applying ACLs"
-  # Errors on the read-only sub-mounts (.devcontainer, docker-compose.yml)
-  # are expected; success is judged on the folder itself.
   sudo setfacl -R -m u:dev:rwX,d:u:dev:rwX,u:0:rwX,d:u:0:rwX "$WS" 2>/dev/null
   [ -w "$WS" ] \
     || log "warning: could not set ACLs on $WS (filesystem without ACL support?); use 'sudo' or fix ownership on the host"
@@ -43,6 +41,14 @@ if [ -n "${GH_TOKEN:-}" ]; then
 fi
 
 # 4. Re-install the project's toolchain (recorded by Claude in .sandbox/setup.sh).
+#    A new project gets an empty template.
+if [ ! -e "$WS/.sandbox/setup.sh" ] && [ -w "$WS" ]; then
+  # cp keeps the folder's inherited ACL; chmod 664 widens its mask so the
+  # host user can edit the file too.
+  mkdir -p "$WS/.sandbox" && cp /etc/claude-sandbox/setup.sh "$WS/.sandbox/setup.sh" \
+    && chmod 664 "$WS/.sandbox/setup.sh" \
+    && log "created .sandbox/setup.sh"
+fi
 if [ -f "$WS/.sandbox/setup.sh" ]; then
   log "running .sandbox/setup.sh"
   bash "$WS/.sandbox/setup.sh" 2>&1 | sed 's/^/[setup] /' \

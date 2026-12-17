@@ -2,5 +2,7 @@
 .env
 .env.*
 !.env.example
+# The project lives in workspace/, in its own git repository
+/workspace/
 Docker-server.info
 next-task.md

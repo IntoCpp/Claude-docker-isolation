@@ -26,7 +26,7 @@ Contents:
  your PC ──ssh──▶ Docker host ──▶ ┌──────────── sandbox (one per project) ───────────┐
  (terminal or                      │ netguard   firewall: internet yes, LAN/host no   │
   VS Code)                         │ dev        you + Claude, user "dev" with sudo     │
-                                   │            /workspace  = the project folder      │
+                                   │            /workspace  = ./workspace (project)   │
                                    │            ~/.claude   = Docker volume           │
                                    └───────────────────────────────────────────────────┘
 ```
@@ -34,7 +34,7 @@ Contents:
 - **One project = one copy of this folder = one sandbox.** Containers and volumes are named after the folder, so projects never mix.
 - The `dev` container is where you and Claude work. It has `sudo`, but few Linux capabilities, capped memory, CPU and processes, and no way to reach your local network.
 - The `netguard` container only holds the firewall. It is the one place with the `NET_ADMIN` capability, and Claude has no access to it.
-- The project folder is shared: files are the same on the host and in `/workspace`.
+- Only the `workspace/` subfolder is shared: files are the same on the host and in `/workspace`. The rest of the folder (`docker-compose.yml`, `.env`, `.devcontainer/`, `scripts/`) stays on the host, out of Claude's reach. This matters: Docker Compose automatically loads `docker-compose.override.yml`, `compose.yaml` and `.env` from that folder, and you run `scripts/` on the host. If Claude could write there, it could loosen its own limits or run code on your machine.
 
 ## 2. Before you start: checklist
 
@@ -133,7 +133,9 @@ On the Docker host (or on your PC with Docker Desktop):
 git clone --depth 1 https://github.com/IntoCpp/Claude-docker-isolation my-project
 cd my-project
 rm -rf .git                  # the template's history is not your project's
-git init                     # optional: your project's own repository
+# your project goes in workspace/, in its own git repository:
+git clone https://github.com/<you>/<project> workspace   # an existing project
+# or: mkdir workspace        # a new one (ask Claude to run `git init` there)
 cp .env.example .env
 nano .env                    # fill in the tokens (section 4)
 docker compose up -d --build # first build: a few minutes
@@ -141,12 +143,12 @@ docker compose up -d --build # first build: a few minutes
 
 You can also use GitHub's **"Use this template"** button (if enabled on the repository) and clone the new repository instead.
 
-What to keep in your project:
+The folder has two parts:
 
-| Keep | Why |
+| Part | What it is |
 | --- | --- |
-| `docker-compose.yml`, `.devcontainer/`, `.sandbox/`, `.env.example`, `.gitignore`, `.gitattributes`, `scripts/` | The sandbox itself. Commit them with your project so Codespaces and other developers get the same sandbox. |
-| `README.md`, `docs/`, `LICENSE` | Template documentation. Replace them with your project's own when you like. |
+| `workspace/` | **Your project**, in its own git repository. Claude works and commits here. On first start, `workspace/.sandbox/setup.sh` is created; commit it with the project, so the toolchain follows it to any new sandbox. |
+| Everything else (`docker-compose.yml`, `.devcontainer/`, `.env`, `scripts/`, docs) | **The sandbox.** It stays on the host and is never visible inside the container. `/workspace/` is git-ignored here, so you can keep the sandbox folder in its own repository (for example a fork of this template) without mixing in your project. |
 
 ## 6. Connect: CLI, VS Code, Codespaces
 
@@ -180,13 +182,14 @@ With rootless Docker, VS Code uses the `docker` CLI of the remote user, which fo
 
 ### 6.4 GitHub Codespaces
 
-1. Push your project (with `.devcontainer/` and `docker-compose.yml`) to GitHub.
+1. Push your copy of the sandbox folder (with `.devcontainer/` and `docker-compose.yml`) to its own GitHub repository.
 2. GitHub → Settings → Codespaces → Secrets: add `CLAUDE_CODE_OAUTH_TOKEN` (and optionally `GIT_USER_NAME`, `GIT_USER_EMAIL`) for the repository.
 3. Repository → *Code → Codespaces → Create codespace*.
+4. In the Codespace terminal, clone your project into `/workspace` (`git clone https://github.com/<you>/<project> /workspace`), or ask Claude to.
 
 Notes:
 
-- Codespaces provides its own GitHub token for the repository, so `GH_TOKEN` is not needed there.
+- Codespaces provides its own GitHub token for the sandbox repository. To push your project from `/workspace`, add `GH_TOKEN` as a Codespaces secret too.
 - CPU and memory come from the Codespace machine type. The compose limits still apply inside it.
 - If the secrets do not reach the `dev` container, create a `.env` file in the Codespace (it is git-ignored) and rebuild the container.
 - **Status: not yet tested.**
@@ -230,11 +233,11 @@ Then describe the project itself. Claude follows the sandbox rules in `~/.claude
 - it keeps the setup minimal;
 - it explains blocked actions instead of working around them.
 
-`.sandbox/setup.sh` runs on every container start. Tools installed outside `/workspace` and `~/.claude` disappear when the container is recreated, and this script brings them back. Check it into git with the project.
+`workspace/.sandbox/setup.sh` (`/workspace/.sandbox/setup.sh` in the container) runs on every container start. Tools installed outside `/workspace` and `~/.claude` disappear when the container is recreated, and this script brings them back. Check it into git with the project.
 
 ## 9. When Claude says something is blocked
 
-Claude cannot change `docker-compose.yml` or `.devcontainer/`: they are mounted read-only inside the container. When a limit gets in the way, Claude explains it, and **you** decide on the host:
+Claude cannot change `docker-compose.yml`, `.env` or `.devcontainer/`: they are outside `workspace/`, so the container doesn't see them. When a limit gets in the way, Claude explains it, and **you** decide on the host:
 
 | Symptom | Likely cause | Fix on the host (edit `docker-compose.yml`, then `docker compose up -d`) |
 | --- | --- | --- |
@@ -249,7 +252,7 @@ After editing `.devcontainer/` (Dockerfile, scripts), rebuild with `docker compo
 
 ## 10. Day-to-day commands
 
-Run these from the project folder on the Docker host.
+Run these from the sandbox folder (the one with `docker-compose.yml`) on the Docker host.
 
 | Task | Command |
 | --- | --- |
@@ -261,18 +264,18 @@ Run these from the project folder on the Docker host.
 | Rebuild the image (new Claude Code version, Dockerfile change) | `docker compose build --pull && docker compose up -d` |
 | Remove the containers, keep Claude's history | `docker compose down` |
 | Remove everything, including Claude's history volume | `docker compose down -v` |
-| Disk usage | `docker system df`, `du -sh .` |
+| Disk usage | `docker system df`, `du -sh workspace` |
 
 ## 11. Security: what this protects against, and what it does not
 
 **Protected:**
 
-- **Host files outside the project folder.** Claude only sees `/workspace` (this folder) and its own volume.
+- **Host files outside the project.** Claude only sees `/workspace` (the `workspace/` subfolder) and its own volume.
 - **Host takeover through Docker.** There is no Docker socket and no privileged mode, and the default seccomp and AppArmor profiles stay on.
 - **Escalation.** Only five capabilities are added back. With rootless Docker, container root is your ordinary user on the host.
 - **Runaway processes.** Memory, CPU and process-count caps stop runaway loops and fork bombs.
-- **Your local network.** The Docker host, its other services, the LAN and cloud metadata addresses are blocked. Claude cannot change the firewall.
-- **The sandbox definition.** `docker-compose.yml` and `.devcontainer/` are read-only inside the container, so Claude cannot loosen its own limits.
+- **Your local network.** Private address ranges (`10.x`, `172.16-31.x`, `192.168.x`, `100.64.x`, IPv6 `fc00::/7`), link-local and cloud metadata addresses are blocked, which covers the LAN and a Docker host on a private address. Claude cannot change the firewall. A Docker host with a **public** address on its own network interface (a VPS, for example) is not in those ranges: bind its other services to `127.0.0.1` or protect them with the host firewall, or add its address to `NETGUARD_BLOCK_IPV4` (section 9).
+- **The sandbox definition.** `docker-compose.yml`, `.env`, `.devcontainer/` and `scripts/` are outside the shared `workspace/` folder, so Claude can't loosen its own limits, plant a `docker-compose.override.yml`, or change the scripts you run on the host. `scripts/verify-sandbox.sh` fails if an unexpected Compose file appears or another host folder is shared.
 
 **Not protected (know these):**
 
@@ -280,7 +283,10 @@ Run these from the project folder on the Docker host.
 2. **Root inside the container.** `sudo` is passwordless by design, so Claude can do anything inside the container.
 3. **Open internet.** Claude can download anything, and could send project files or tokens to any internet address.
 4. **Tokens are readable.** Everything in `.env` is an environment variable inside the container. Keep tokens small: a GitHub token limited to **one repository**, with an expiry date. Revoke tokens if in doubt.
-5. **Files that run later on the host.** Claude can write git hooks (`.git/hooks/*`) and VS Code tasks (`.vscode/tasks.json`, `.vscode/launch.json`) in the shared folder. They run **on your machine** when you use git or VS Code there. Hooks do not show in `git diff`. Before using git on the host, check with `ls .git/hooks` (only `*.sample` files are normal), and review changes to `.vscode/`.
+5. **Files in `workspace/` that run later on the host.** Claude can write your project's git repository (`workspace/.git`), VS Code tasks (`.vscode/tasks.json`, `.vscode/launch.json`), build scripts and package scripts. Some of these run **on your machine** when you use git or VS Code there, and they don't show in `git diff`:
+   - git hooks (`.git/hooks/*`), and `.git/config` settings that run commands: `core.fsmonitor` (runs on every `git status`, including the one VS Code runs automatically), `core.hooksPath`, `core.pager`, `core.sshCommand`, `diff.external`, filter drivers.
+
+   Safest: run git **inside the container** (`docker compose exec dev git …`) and open the folder in VS Code through *Reopen in Container*, not directly on the host. If you use git on the host in `workspace/`, check first with `ls .git/hooks` (only `*.sample` files are normal) and `git config --local --list`, and review changes to `.vscode/`.
 6. **No disk cap.** Claude can fill the project folder and its volume until the host disk is full. Watch it with `docker system df` and `du -sh`.
 7. **Installers run at build time.** The image build downloads and runs Claude Code's installer (`curl | bash`) and pulls packages from Ubuntu and GitHub. You trust those sources.
 8. **Your project's code.** Anything Claude writes, you may later run outside the sandbox. Review before you run it on the host or deploy it.
@@ -289,7 +295,7 @@ Run these from the project folder on the Docker host.
 
 ## 12. Verify your sandbox
 
-From the project folder on the Docker host, with the sandbox running:
+From the sandbox folder on the Docker host, with the sandbox running:
 
 ```bash
 bash scripts/verify-sandbox.sh
@@ -302,6 +308,7 @@ bash scripts/verify-sandbox.sh
 It checks:
 
 - capabilities, limits, privileged mode, Docker socket and security profiles;
+- that only `workspace/` is shared with the container, and that no unexpected Compose file (such as `docker-compose.override.yml`) sits in the sandbox folder;
 - root mapping;
 - the shared folder in both directions;
 - `sudo apt-get`;
@@ -321,8 +328,9 @@ It checks:
 | Rootless daemon gone after logout | Admin step 3 (`loginctl enable-linger`). |
 | `env_file … path` / `required` not understood | Compose is older than 2.24: update Docker. |
 | `dev` keeps waiting for `netguard` | `docker compose logs netguard`. The firewall could not be applied (rare; needs the `iptables` kernel modules on the host). |
+| `workspace/` missing, or created by Docker and owned by root | Create it before the first start (`mkdir workspace` or `git clone … workspace`). If Docker already created it, restart the container (the ACL repair below), or `sudo chown` it on the host. |
 | Permission denied writing in `/workspace` | Restart the container: start-up repairs access (ACLs) when the host folder belongs to another user. On Docker Desktop for Windows/macOS, use `sudo` if needed. |
 | `claude`: "Not logged in" | Fill in `CLAUDE_CODE_OAUTH_TOKEN` in `.env` and run `docker compose up -d`, or run `/login` inside Claude. |
 | `git push` asks for a password | `GH_TOKEN` is not set or not valid for that repository. Check `.env`, then `docker compose up -d --force-recreate`. |
-| A tool Claude installed is gone after a rebuild | It was not recorded in `.sandbox/setup.sh`. Ask Claude to add it. |
+| A tool Claude installed is gone after a rebuild | It was not recorded in `workspace/.sandbox/setup.sh`. Ask Claude to add it. |
 | Scripts fail with `\r` errors (Windows checkout) | The repository's `.gitattributes` forces LF. Re-checkout, or run `git add --renormalize .`. |
